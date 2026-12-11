@@ -14,7 +14,7 @@ WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip().rstrip("/")
 WEBAPP_DIR = os.path.join(BASE_DIR, "webapp")
 
 # HTTP-сервер для мини-приложения (внутри того же процесса, что и бот)
-PORT = int(os.getenv("PORT", "8080") or 8080)
+PORT = int(os.getenv("PORT", "3000") or 3000)
 
 # --- Экономика ---
 POINTS_PER_TASK = 1
