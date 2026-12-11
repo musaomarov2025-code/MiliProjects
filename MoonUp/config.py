@@ -4,7 +4,10 @@
 """
 import os
 
-BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+
+# ID владельца: ему доступна админ-панель
+OWNER_ID = int(os.getenv("OWNER_ID", "0") or 0)
 
 DB_PATH = os.getenv("DB_PATH", os.path.join(os.path.dirname(__file__), "moonup.db"))
 

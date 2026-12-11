@@ -14,7 +14,13 @@ from aiogram.types import (
 )
 
 import db
-from config import BOT_TOKEN, MIN_WITHDRAW, POINTS_PER_TASK, REFERRAL_PERCENT
+from config import (
+    BOT_TOKEN,
+    MIN_WITHDRAW,
+    OWNER_ID,
+    POINTS_PER_TASK,
+    REFERRAL_PERCENT,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("moonup")
@@ -190,6 +196,126 @@ async def cmd_balance(message: Message):
     await message.answer(profile_text(message.from_user.id))
 
 
+# ─────────────────────────── АДМИН-ПАНЕЛЬ ───────────────────────────
+
+def is_owner(user_id: int) -> bool:
+    return OWNER_ID != 0 and user_id == OWNER_ID
+
+
+def admin_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📊 Статистика", callback_data="adm:stats")],
+        [InlineKeyboardButton(text="➕ Добавить задание", callback_data="adm:add")],
+        [InlineKeyboardButton(text="🗑 Список заданий", callback_data="adm:list")],
+    ])
+
+
+@dp.message(Command("admin"))
+async def cmd_admin(message: Message):
+    if not is_owner(message.from_user.id):
+        await message.answer("Команда доступна только владельцу.")
+        return
+    await message.answer("🛠 <b>Админ-панель</b>", reply_markup=admin_kb())
+
+
+@dp.callback_query(F.data == "adm:stats")
+async def adm_stats(call: CallbackQuery):
+    if not is_owner(call.from_user.id):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    with db.connect() as conn:
+        users = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
+        done = conn.execute("SELECT COUNT(*) AS c FROM completed").fetchone()["c"]
+        bal = conn.execute("SELECT COALESCE(SUM(balance),0) AS s FROM users").fetchone()["s"]
+    await call.message.edit_text(
+        f"📊 <b>Статистика</b>\n\n"
+        f"👥 Пользователей: <b>{users}</b>\n"
+        f"✅ Выполнено заданий: <b>{done}</b>\n"
+        f"💰 Очков на балансах: <b>{bal}</b>",
+        reply_markup=admin_kb(),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data == "adm:add")
+async def adm_add(call: CallbackQuery):
+    if not is_owner(call.from_user.id):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    await call.message.answer(
+        "Отправь задание в формате:\n<code>Название | награда</code>\n\n"
+        "Например:\n<code>Посмотреть видео | 1</code>"
+    )
+    await call.answer()
+
+
+@dp.message(Command("addtask"))
+async def cmd_addtask(message: Message, command: CommandObject):
+    if not is_owner(message.from_user.id):
+        return
+    raw = (command.args or "").strip()
+    if "|" not in raw:
+        await message.answer("Формат: <code>/addtask Название | 1</code>")
+        return
+    title, _, reward_raw = raw.partition("|")
+    title = title.strip()
+    try:
+        reward = int(reward_raw.strip())
+    except ValueError:
+        await message.answer("Награда должна быть целым числом.")
+        return
+    if not title or reward < 1:
+        await message.answer("Название не пустое, награда ≥ 1.")
+        return
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO tasks (title, reward) VALUES (?, ?)", (title, reward)
+        )
+    await message.answer(f"✅ Задание добавлено: <b>{title}</b> (+{reward})")
+
+
+@dp.callback_query(F.data == "adm:list")
+async def adm_list(call: CallbackQuery):
+    if not is_owner(call.from_user.id):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    rows = db.active_tasks()
+    lines = ["🗑 <b>Задания</b> (нажми, чтобы отключить)\n"]
+    kb = []
+    for t in rows:
+        lines.append(f"#{t['id']} {t['title']} (+{t['reward']})")
+        kb.append([InlineKeyboardButton(
+            text=f"❌ #{t['id']} {t['title']}", callback_data=f"adm:del:{t['id']}"
+        )])
+    kb.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="adm:back")])
+    await call.message.edit_text(
+        "\n".join(lines) if rows else "Заданий нет.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=kb),
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith("adm:del:"))
+async def adm_del(call: CallbackQuery):
+    if not is_owner(call.from_user.id):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    task_id = int(call.data.split(":")[2])
+    with db.connect() as conn:
+        conn.execute("UPDATE tasks SET is_active = 0 WHERE id = ?", (task_id,))
+    await call.answer("Задание отключено")
+    await adm_list(call)
+
+
+@dp.callback_query(F.data == "adm:back")
+async def adm_back(call: CallbackQuery):
+    if not is_owner(call.from_user.id):
+        await call.answer("Нет доступа", show_alert=True)
+        return
+    await call.message.edit_text("🛠 <b>Админ-панель</b>", reply_markup=admin_kb())
+    await call.answer()
+
+
 @dp.message(Command("withdraw"))
 async def cmd_withdraw(message: Message):
     u = db.get_user(message.from_user.id)
@@ -217,12 +343,16 @@ async def main():
         raise SystemExit("BOT_TOKEN не задан в переменных окружения")
     db.init_db()
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-    log.info("MoonUp запущен")
+    me = await bot.get_me()
+    log.info("MoonUp запущен как @%s, владелец ID=%s", me.username, OWNER_ID or "не задан")
     await dp.start_polling(bot)
 
 
 if __name__ == "__main__":
     try:
         asyncio.run(main())
-    except (KeyboardInterrupt, SystemExit) as e:
-        print(e or "Остановлено")
+    except KeyboardInterrupt:
+        print("Остановлено")
+    except Exception as e:  # noqa: BLE001
+        log.exception("Критическая ошибка запуска: %s", e)
+        raise SystemExit(1)
