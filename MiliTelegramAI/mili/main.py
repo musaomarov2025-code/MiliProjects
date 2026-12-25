@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 from telethon import TelegramClient, events
+from telethon.sessions import StringSession
 from telethon.errors import UserAlreadyParticipantError
 from telethon.tl.functions.channels import JoinChannelRequest
 from telethon.tl.functions.messages import ImportChatInviteRequest
@@ -56,6 +57,8 @@ last_reply_at: dict[int, float] = {}
 http_session: aiohttp.ClientSession | None = None
 user_client: TelegramClient | None = None
 user_client_task: asyncio.Task | None = None
+manual_stop_date = None
+last_scheduler_notice = 0.0
 
 
 def is_owner(update: Update) -> bool:
@@ -163,19 +166,23 @@ async def on_group_message(event) -> None:
 
 
 async def mili_on(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    global manual_stop_date
     if not is_owner(update):
         await update.effective_message.reply_text("Эта команда доступна только владельцу.")
         return
+    manual_stop_date = None
     ok, message = await start_user_client()
     await update.effective_message.reply_text(message + (" Ответы доступны с 09:00 до 21:00 по Москве." if ok else ""))
 
 
 async def mili_off(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    global manual_stop_date
     if not is_owner(update):
         await update.effective_message.reply_text("Эта команда доступна только владельцу.")
         return
+    manual_stop_date = datetime.now(TIMEZONE).date()
     await stop_user_client()
-    await update.effective_message.reply_text("Аккаунт Мили отключён. Автозапуск по расписанию сработает в 09:00.")
+    await update.effective_message.reply_text("Аккаунт Мили отключён до следующего дня. Завтра автозапуск сработает в 09:00.")
 
 
 async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -261,14 +268,16 @@ async def myid(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def scheduler_loop(application: Application) -> None:
+    global last_scheduler_notice
     while True:
         try:
-            if is_work_time() and not (user_client and user_client.is_connected()):
+            today = datetime.now(TIMEZONE).date()
+            if is_work_time() and manual_stop_date != today and not (user_client and user_client.is_connected()):
                 ok, message = await start_user_client()
                 log.info("Schedule start: %s %s", ok, message)
-                if not ok:
-                    owner = await application.bot.get_chat(CONTROL_USER_ID)
-                    await owner.send_message("Не удалось автоматически подключить Мили: " + message)
+                if not ok and time.monotonic() - last_scheduler_notice >= 600:
+                    await application.bot.send_message(CONTROL_USER_ID, "Не удалось автоматически подключить Мили: " + message)
+                    last_scheduler_notice = time.monotonic()
         except asyncio.CancelledError:
             raise
         except Exception:
