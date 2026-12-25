@@ -18,6 +18,14 @@ class Storage:
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        self.db.execute("""
+            CREATE TABLE IF NOT EXISTS chats (
+                chat_id INTEGER PRIMARY KEY,
+                title TEXT NOT NULL,
+                invite_link TEXT,
+                added_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
         self.db.commit()
 
     def add(self, chat_id: int, role: str, content: str) -> None:
@@ -34,6 +42,27 @@ class Storage:
         ).fetchall()
         rows.reverse()
         return [{"role": role, "content": content} for role, content in rows]
+
+    def add_chat(self, chat_id: int, title: str, invite_link: str = "") -> None:
+        self.db.execute(
+            "INSERT INTO chats(chat_id, title, invite_link) VALUES (?, ?, ?) "
+            "ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title, invite_link=excluded.invite_link",
+            (chat_id, title[:200], invite_link[:500]),
+        )
+        self.db.commit()
+
+    def remove_chat(self, chat_id: int) -> None:
+        self.db.execute("DELETE FROM chats WHERE chat_id=?", (chat_id,))
+        self.db.commit()
+
+    def chat_ids(self) -> set[int]:
+        rows = self.db.execute("SELECT chat_id FROM chats").fetchall()
+        return {row[0] for row in rows}
+
+    def list_chats(self) -> list[tuple[int, str]]:
+        return self.db.execute(
+            "SELECT chat_id, title FROM chats ORDER BY added_at DESC"
+        ).fetchall()
 
     def close(self) -> None:
         self.db.close()
