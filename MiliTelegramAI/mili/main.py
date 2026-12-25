@@ -28,7 +28,7 @@ logging.basicConfig(
 log = logging.getLogger("mili-control")
 
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
-CONTROL_USER_ID = int(os.getenv("CONTROL_USER_ID", "8742164697"))
+CONTROL_USER_ID = 8742164697
 API_ID = int(os.environ["TELEGRAM_API_ID"])
 API_HASH = os.environ["TELEGRAM_API_HASH"]
 SESSION = os.environ["TELEGRAM_SESSION"].strip()
@@ -225,13 +225,18 @@ async def removechat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 
 async def add_chat_from_link(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not is_owner(update) or not user_client or not user_client.is_connected():
+    if not is_owner(update):
         return
     message = (update.effective_message.text or "").strip()
     match = re.search(r"https?://t\.me/(?:\+|joinchat/)?[A-Za-z0-9_+-]+", message)
     if not match:
         return
     link = match.group(0)
+    if not user_client or not user_client.is_connected():
+        ok, message = await start_user_client()
+        if not ok:
+            await update.effective_message.reply_text("Не могу обработать ссылку: " + message)
+            return
     try:
         if "/+" in link or "joinchat/" in link:
             invite_hash = link.rsplit("/", 1)[-1].lstrip("+")
